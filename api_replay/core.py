@@ -1,16 +1,34 @@
+from functools import cache
+
+import rom.util
 from flask import Flask
-from flask.ext.redis import Redis
+from redis import Redis
+from rq import Queue
 
 from .utils import check_required_settings
 
-
 app = Flask(__name__)
-redis_store = Redis()
 
 
-def setup_app():
-    app.config.from_object('api_replay.settings')
+@cache
+def _redis(url: str) -> Redis:
+    return Redis.from_url(url)
+
+
+def get_redis() -> Redis:
+    """Redis connection used for application data (the rom models)."""
+    return _redis(app.config["REDIS_URL"])
+
+
+def get_queue() -> Queue:
+    """The rq queue that replay jobs are enqueued on."""
+    return Queue(connection=_redis(app.config["RQ_DEFAULT_URL"]))
+
+
+def setup_app() -> Flask:
+    app.config.from_object("api_replay.settings")
     check_required_settings(app.config)
-    redis_store.init_app(app)
-    from . import views  # NOQA registers the routes
+    rom.util.CONNECTION = get_redis()
+    from . import views  # noqa: F401 -- registers the routes
+
     return app

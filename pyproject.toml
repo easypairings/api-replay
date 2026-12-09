@@ -1,0 +1,54 @@
+[project]
+name = "api-replay"
+version = "0.2.0"
+description = "An HTTP replay, proxy, routing service with queuing in Python, Flask, and Redis"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Easy Pairings", email = "dev@easypairings.com" }]
+requires-python = ">=3.12"
+dependencies = [
+    "flask>=3.1.3",
+    "python-slugify>=9.2.1",
+    "redis>=8.2.0",
+    "requests>=2.34.2",
+    "rom>=1.1.2",
+    "rq>=3.0.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/easypairings/api-replay"
+
+[project.scripts]
+api-replay = "api_replay.manage:cli"
+
+[dependency-groups]
+dev = [
+    "fakeredis[lua]>=2.41.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.ruff]
+line-length = 98
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "RUF", "PT", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"test/**" = ["S101"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
+filterwarnings = ["ignore::SyntaxWarning:rom"]
