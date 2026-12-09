@@ -41,6 +41,13 @@ api-replay add-source "My Service"
 api-replay add-destination -n sink -s my-service -u https://example.com/hook
 ```
 
+To remove them again (deleting a source also deletes its destinations and stored requests):
+
+```bash
+api-replay delete-destination 1
+api-replay delete-source my-service
+```
+
 Requests sent to `/request/my-service/` are stored and replayed to every destination. Failed
 replays (connection errors or non-2xx responses) are retried with exponential backoff using rq's
 built-in retry support; the worker must be started with `--with-scheduler` for delayed retries

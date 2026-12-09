@@ -12,7 +12,6 @@ dependencies = [
     "python-slugify>=9.2.1",
     "redis>=8.2.0",
     "requests>=2.34.2",
-    "rom>=1.1.2",
     "rq>=3.0.1",
 ]
 
@@ -24,7 +23,7 @@ api-replay = "api_replay.manage:cli"
 
 [dependency-groups]
 dev = [
-    "fakeredis[lua]>=2.41.0",
+    "fakeredis>=2.41.0",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
@@ -51,4 +50,3 @@ quote-style = "double"
 
 [tool.pytest.ini_options]
 testpaths = ["test"]
-filterwarnings = ["ignore::SyntaxWarning:rom"]

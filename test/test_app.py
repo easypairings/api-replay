@@ -7,7 +7,7 @@ from rq import SimpleWorker
 from rq.job import JobStatus
 
 from api_replay import core, settings
-from api_replay.exceptions import BadResponseError, MissingSettingsError
+from api_replay.exceptions import BadResponseError, DuplicateSlugError, MissingSettingsError
 from api_replay.utils import check_required_settings
 
 
@@ -36,7 +36,7 @@ def source(app):
 
     source = Source(name="My Service")
     source.save()
-    Destination(name="sink", source=source, url="http://example.invalid/hook").save()
+    Destination(name="sink", source_id=source.id, url="http://example.invalid/hook").save()
     return source
 
 
@@ -53,6 +53,57 @@ def test_source_slug(source):
     assert source.slug == "my-service"
 
 
+def test_duplicate_slug(source):
+    from api_replay.models import Source
+
+    with pytest.raises(DuplicateSlugError):
+        Source(name="my service").save()
+
+
+def test_round_trip(source):
+    from api_replay.models import Source
+
+    loaded = Source.get_by_slug("my-service")
+    assert loaded == source
+    (destination,) = loaded.destinations
+    assert destination.url == "http://example.invalid/hook"
+    assert destination.source_id == source.id
+
+
+def test_delete_destination(source):
+    from api_replay.models import Destination
+
+    (destination,) = source.destinations
+    destination_id = destination.id
+    destination.delete()
+    assert Destination.get(destination_id) is None
+    assert source.destinations == []
+
+
+def test_delete_request(client, source):
+    client.post("/request/my-service/", data=b"one")
+    client.post("/request/my-service/", data=b"two")
+    first, second = source.requests
+    first.delete()
+    assert source.requests == [second]
+
+
+def test_delete_source_cascades(client, source):
+    from api_replay.models import Source
+
+    client.post("/request/my-service/", data=b"payload")
+    source.delete()
+    assert Source.get_by_slug("my-service") is None
+    remaining = {k.decode() for k in core.get_redis().keys("api_replay:*")}
+    assert remaining == {
+        "api_replay:source:next_id",
+        "api_replay:destination:next_id",
+        "api_replay:request:next_id",
+    }
+    # the slug is free again
+    Source(name="My Service").save()
+
+
 def test_unknown_source_404(client):
     assert client.post("/request/nope/").status_code == 404
 
@@ -63,9 +114,7 @@ def test_accept_request_enqueues(client, source):
     )
     assert response.status_code == 201
 
-    from api_replay.models import Request
-
-    (req,) = Request.query.filter(source=source.id).all()
+    (req,) = source.requests
     assert req.body == b"\x00binary"
     assert req.headers["Content-Type"] == "x/y"
     queue = core.get_queue()

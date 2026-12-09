@@ -1,6 +1,5 @@
 from functools import cache
 
-import rom.util
 from flask import Flask
 from redis import Redis
 from rq import Queue
@@ -16,7 +15,7 @@ def _redis(url: str) -> Redis:
 
 
 def get_redis() -> Redis:
-    """Redis connection used for application data (the rom models)."""
+    """Redis connection used for application data (the models)."""
     return _redis(app.config["REDIS_URL"])
 
 
@@ -28,7 +27,6 @@ def get_queue() -> Queue:
 def setup_app() -> Flask:
     app.config.from_object("api_replay.settings")
     check_required_settings(app.config)
-    rom.util.CONNECTION = get_redis()
     from . import views  # noqa: F401 -- registers the routes
 
     return app

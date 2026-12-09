@@ -8,14 +8,14 @@ from .models import Request, Source
 # TODO: determine what methods should be allowed
 @app.route("/request/<source_slug>/", methods=["GET", "POST"])
 def accept_request(source_slug: str) -> tuple[str, int]:
-    source = Source.get_by(slug=source_slug)
+    source = Source.get_by_slug(source_slug)
     if not source:
         abort(404)
     req = Request(
         body=request.get_data(),
         headers=dict(request.headers),
         method=request.method,
-        source=source,
+        source_id=source.id,
     )
     req.save()
     for destination in source.destinations:

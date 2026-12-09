@@ -26,6 +26,8 @@ def replay_request(request_id: int, destination_id: int) -> None:
     setup_app()
     request = Request.get(request_id)
     destination = Destination.get(destination_id)
+    if request is None or destination is None:
+        return  # deleted since the job was queued; nothing to replay
     headers = {f"X-Original-{k}": v for k, v in request.headers.items()}
     headers["Content-Type"] = request.headers.get("Content-Type", "")
     response = requests.request(
