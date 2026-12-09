@@ -1,5 +1,7 @@
 # api-replay
 
+[![PyPI](https://img.shields.io/pypi/v/api-replay)](https://pypi.org/project/api-replay/)
+
 An HTTP replay, proxy and routing service with queuing, built on Flask and Redis.
 
 Point a service (a webhook sender, say) at api-replay and it stores every request it receives,
