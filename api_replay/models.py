@@ -9,6 +9,10 @@ Key layout (all keys are prefixed with ``api_replay:``):
 - ``source:<id>:requests``    list of request ids, oldest first
 
 Deleting a source also deletes its destinations and stored requests.
+
+Writes run as WATCH/MULTI/EXEC transactions so that concurrent saves and deletes can't leave
+orphaned data: saving a destination or request fails with ``NotFoundError`` once its source is
+gone, and deleting a source retries if a destination or request is added while it runs.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from redis.client import Pipeline
 from slugify import slugify
 
 from .core import get_redis
-from .exceptions import DuplicateSlugError
+from .exceptions import DuplicateSlugError, NotFoundError
 
 PREFIX = "api_replay"
 
@@ -60,27 +64,50 @@ class _Model:
         return [obj for id in sorted(ids, key=int) if (obj := cls.get(int(id)))]
 
     def save(self) -> None:
+        """Creates or updates the object.
+
+        Raises ``NotFoundError`` if the object (on update) or anything it belongs to has been
+        deleted.
+        """
         r = get_redis()
         new = self.id is None
         if new:
             self.id = int(r.incr(_key(self.kind, "next_id")))
-        with r.pipeline() as pipe:
+            self._claim()
+        required = self._required_keys(new)
+
+        def write(pipe: Pipeline) -> None:
+            # Before pipe.multi() the pipeline runs commands immediately, under WATCH.
+            if required and pipe.exists(*required) != len(required):
+                raise NotFoundError(f"cannot save {self.kind} {self.id}: {required} not found")
+            pipe.multi()
             pipe.hset(
                 self.key(self.id),
                 mapping={"created": self.created.isoformat(), **self._dump()},
             )
             if new:
                 self._on_create(pipe)
-            pipe.execute()
+
+        try:
+            r.transaction(write, *required)
+        except NotFoundError:
+            if new:
+                self._unclaim()
+                self.id = None
+            raise
 
     def delete(self) -> None:
         """Deletes the object, along with anything that belongs to it."""
         if self.id is None:
             return
-        with get_redis().pipeline() as pipe:
+
+        def remove(pipe: Pipeline) -> None:
+            owned = self._owned_keys(pipe)
+            pipe.multi()
+            pipe.delete(self.key(self.id), *owned)
             self._on_delete(pipe)
-            pipe.delete(self.key(self.id))
-            pipe.execute()
+
+        get_redis().transaction(remove, *self._delete_watches())
         self.id = None
 
     # Subclass hooks
@@ -92,11 +119,29 @@ class _Model:
     def _dump(self) -> dict[str, str | bytes | int]:
         raise NotImplementedError
 
+    def _claim(self) -> None:
+        """Reserves unique values for a new object (it already has an id)."""
+
+    def _unclaim(self) -> None:
+        """Releases what ``_claim`` reserved, when creating the object failed."""
+
+    def _required_keys(self, new: bool) -> list[str]:
+        """Keys that must exist for a save to go ahead; they are watched while saving."""
+        return [] if new else [self.key(self.id)]
+
     def _on_create(self, pipe: Pipeline) -> None:
-        pass
+        """Queues index updates for a new object."""
+
+    def _owned_keys(self, pipe: Pipeline) -> list[str]:
+        """Keys deleted along with the object; reads run under WATCH."""
+        return []
+
+    def _delete_watches(self) -> list[str]:
+        """Keys that make a delete retry if they change while it runs."""
+        return []
 
     def _on_delete(self, pipe: Pipeline) -> None:
-        pass
+        """Queues index updates for a deleted object."""
 
 
 @dataclass(kw_only=True)
@@ -114,35 +159,44 @@ class Source(_Model):
 
     @classmethod
     def get_by_slug(cls, slug: str) -> Self | None:
-        id = get_redis().get(_key("source", "slug", slug))
+        id = get_redis().get(_key(cls.kind, "slug", slug))
         return cls.get(int(id)) if id else None
 
     @property
     def destinations(self) -> list[Destination]:
-        ids = get_redis().smembers(_key(self.kind, self.id, "destinations"))
+        ids = get_redis().smembers(self._destinations_key())
         return Destination.get_many(list(ids))
 
     @property
     def requests(self) -> list[Request]:
-        ids = get_redis().lrange(_key(self.kind, self.id, "requests"), 0, -1)
+        ids = get_redis().lrange(self._requests_key(), 0, -1)
         return Request.get_many(ids)
 
-    def save(self) -> None:
-        if self.id is None:
-            r = get_redis()
-            self.id = int(r.incr(_key(self.kind, "next_id")))
-            if not r.set(_key("source", "slug", self.slug), self.id, nx=True):
-                self.id = None
-                raise DuplicateSlugError(self.slug)
-        super().save()
+    def _destinations_key(self) -> str:
+        return _key(self.kind, self.id, "destinations")
 
-    def _on_delete(self, pipe: Pipeline) -> None:
-        r = get_redis()
-        destinations_key = _key(self.kind, self.id, "destinations")
-        requests_key = _key(self.kind, self.id, "requests")
-        owned = [Destination.key(int(id)) for id in r.smembers(destinations_key)]
-        owned += [Request.key(int(id)) for id in r.lrange(requests_key, 0, -1)]
-        pipe.delete(_key("source", "slug", self.slug), destinations_key, requests_key, *owned)
+    def _requests_key(self) -> str:
+        return _key(self.kind, self.id, "requests")
+
+    def _slug_key(self) -> str:
+        return _key(self.kind, "slug", self.slug)
+
+    def _claim(self) -> None:
+        if not get_redis().set(self._slug_key(), self.id, nx=True):
+            self.id = None
+            raise DuplicateSlugError(self.slug)
+
+    def _unclaim(self) -> None:
+        get_redis().delete(self._slug_key())
+
+    def _delete_watches(self) -> list[str]:
+        return [self._destinations_key(), self._requests_key()]
+
+    def _owned_keys(self, pipe: Pipeline) -> list[str]:
+        owned = [self._slug_key(), self._destinations_key(), self._requests_key()]
+        owned += [Destination.key(int(id)) for id in pipe.smembers(self._destinations_key())]
+        owned += [Request.key(int(id)) for id in pipe.lrange(self._requests_key(), 0, -1)]
+        return owned
 
     @classmethod
     def _load(cls, data: RedisHash) -> dict[str, Any]:
@@ -172,6 +226,9 @@ class Destination(_Model):
 
     def _dump(self) -> dict[str, str | bytes | int]:
         return {"name": self.name, "url": self.url, "source_id": self.source_id}
+
+    def _required_keys(self, new: bool) -> list[str]:
+        return [*super()._required_keys(new), Source.key(self.source_id)]
 
     def _on_create(self, pipe: Pipeline) -> None:
         pipe.sadd(_key(Source.kind, self.source_id, "destinations"), self.id)
@@ -210,6 +267,9 @@ class Request(_Model):
             "source_id": self.source_id,
             "status": self.status,
         }
+
+    def _required_keys(self, new: bool) -> list[str]:
+        return [*super()._required_keys(new), Source.key(self.source_id)]
 
     def _on_create(self, pipe: Pipeline) -> None:
         pipe.rpush(_key(Source.kind, self.source_id, "requests"), self.id)

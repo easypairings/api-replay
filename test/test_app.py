@@ -7,7 +7,12 @@ from rq import SimpleWorker
 from rq.job import JobStatus
 
 from api_replay import core, settings
-from api_replay.exceptions import BadResponseError, DuplicateSlugError, MissingSettingsError
+from api_replay.exceptions import (
+    BadResponseError,
+    DuplicateSlugError,
+    MissingSettingsError,
+    NotFoundError,
+)
 from api_replay.utils import check_required_settings
 
 
@@ -94,14 +99,76 @@ def test_delete_source_cascades(client, source):
     client.post("/request/my-service/", data=b"payload")
     source.delete()
     assert Source.get_by_slug("my-service") is None
-    remaining = {k.decode() for k in core.get_redis().keys("api_replay:*")}
-    assert remaining == {
-        "api_replay:source:next_id",
-        "api_replay:destination:next_id",
-        "api_replay:request:next_id",
-    }
+    assert _api_replay_keys() == COUNTERS
     # the slug is free again
     Source(name="My Service").save()
+
+
+def _api_replay_keys():
+    return {k.decode() for k in core.get_redis().keys("api_replay:*")}
+
+
+COUNTERS = {
+    "api_replay:source:next_id",
+    "api_replay:destination:next_id",
+    "api_replay:request:next_id",
+}
+
+
+def test_save_to_deleted_source_fails(source):
+    from api_replay.models import Destination, Request
+
+    source_id = source.id
+    source.delete()
+    request = Request(body=b"", headers={}, method="POST", source_id=source_id)
+    with pytest.raises(NotFoundError):
+        request.save()
+    assert request.id is None
+    with pytest.raises(NotFoundError):
+        Destination(name="late", url="http://x", source_id=source_id).save()
+    assert _api_replay_keys() <= COUNTERS
+
+
+def test_update_of_deleted_object_fails(source):
+    (destination,) = source.destinations
+    stale = type(destination).get(destination.id)
+    destination.delete()
+    with pytest.raises(NotFoundError):
+        stale.save()
+
+
+def test_request_saved_while_source_is_being_deleted(client, source, monkeypatch):
+    """A request that lands mid-delete makes the delete retry and get removed too."""
+    from api_replay.models import Source
+
+    original = Source._owned_keys
+    injected = []
+
+    def owned_keys_with_concurrent_request(self, pipe):
+        keys = original(self, pipe)
+        if not injected:  # simulate a request arriving between the read and the delete
+            injected.append(client.post("/request/my-service/", data=b"late").status_code)
+        return keys
+
+    monkeypatch.setattr(Source, "_owned_keys", owned_keys_with_concurrent_request)
+    source.delete()
+    assert injected == [201]
+    assert _api_replay_keys() <= COUNTERS
+
+
+def test_request_for_source_deleted_mid_request_is_404(client, source, monkeypatch):
+    from api_replay.models import Source
+
+    original = Source.get_by_slug.__func__
+
+    def get_then_delete(cls, slug):
+        found = original(cls, slug)
+        original(cls, slug).delete()
+        return found
+
+    monkeypatch.setattr(Source, "get_by_slug", classmethod(get_then_delete))
+    assert client.post("/request/my-service/", data=b"x").status_code == 404
+    assert _api_replay_keys() <= COUNTERS
 
 
 def test_unknown_source_404(client):

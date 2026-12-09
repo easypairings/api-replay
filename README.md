@@ -68,8 +68,11 @@ Everything is stored in Redis as plain keys, so it can be inspected with `redis-
 | `source:<id>:destinations` | set | that source's destination ids |
 | `source:<id>:requests` | list | that source's request ids, oldest first |
 
-Deleting a source also deletes its destinations, its stored requests and its slug. Replay jobs
-are queued by rq under its own `rq:*` keys.
+Deleting a source also deletes its destinations, its stored requests and its slug. Saves and
+deletes run as Redis transactions (`WATCH`/`MULTI`/`EXEC`), so a request or destination that
+arrives while its source is being deleted is either deleted with it or rejected (a request to a
+deleted source gets a 404); nothing is left orphaned. Replay jobs are queued by rq under its own
+`rq:*` keys.
 
 ## Development
 

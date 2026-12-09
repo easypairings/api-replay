@@ -1,6 +1,7 @@
 from flask import abort, request
 
 from .core import app
+from .exceptions import NotFoundError
 from .jobs import enqueue_replay
 from .models import Request, Source
 
@@ -17,7 +18,10 @@ def accept_request(source_slug: str) -> tuple[str, int]:
         method=request.method,
         source_id=source.id,
     )
-    req.save()
+    try:
+        req.save()
+    except NotFoundError:
+        abort(404)  # the source was deleted while the request came in
     for destination in source.destinations:
         enqueue_replay(req.id, destination.id)
     return "", 201

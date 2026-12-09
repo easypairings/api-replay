@@ -27,3 +27,7 @@ class DuplicateSlugError(Exception):
 
     def __str__(self) -> str:
         return f"A source already exists with slug {self.slug}"
+
+
+class NotFoundError(Exception):
+    """Raised when saving an object whose source (or the object itself) was deleted."""
