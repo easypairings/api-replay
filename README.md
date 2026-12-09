@@ -53,6 +53,24 @@ replays (connection errors or non-2xx responses) are retried with exponential ba
 built-in retry support; the worker must be started with `--with-scheduler` for delayed retries
 to run.
 
+## Data schema
+
+Everything is stored in Redis as plain keys, so it can be inspected with `redis-cli` (e.g.
+`HGETALL api_replay:request:1`). Every key starts with `api_replay:`.
+
+| Key | Type | Holds |
+|---|---|---|
+| `source:<id>` | hash | `name`, `slug`, `created` |
+| `destination:<id>` | hash | `name`, `url`, `source_id`, `created` |
+| `request:<id>` | hash | `body` (raw bytes), `headers` (JSON), `method`, `status`, `source_id`, `created` |
+| `<kind>:next_id` | counter | the next id for that kind of object (`source`, `destination`, `request`) |
+| `source:slug:<slug>` | string | the id of the source with that slug, which keeps slugs unique |
+| `source:<id>:destinations` | set | that source's destination ids |
+| `source:<id>:requests` | list | that source's request ids, oldest first |
+
+Deleting a source also deletes its destinations, its stored requests and its slug. Replay jobs
+are queued by rq under its own `rq:*` keys.
+
 ## Development
 
 ```bash
