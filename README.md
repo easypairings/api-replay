@@ -1,57 +1,76 @@
 # api-replay
 
-An HTTP replay, proxy, routing service with queuing in Python, Flask, and Redis
+An HTTP replay, proxy and routing service with queuing, built on Flask and Redis.
+
+Point a service (a webhook sender, say) at api-replay and it stores every request it receives,
+then replays each one to any number of destinations in the background. A destination that is
+down or returns an error is retried with exponential backoff, so no request is lost while it
+recovers.
 
 ## Installing
 
 ```bash
-uv tool install git+https://github.com/easypairings/api-replay.git
+uv tool install api-replay
 ```
 
-Requires Python 3.12+.
+or `pipx install api-replay`. Requires Python 3.12+ and a running Redis server.
 
 ## Configuring
 
-The following environment variables are used:
+api-replay is configured with environment variables:
 
-```
-REDIS_URL           # required, e.g. redis://localhost
-RQ_DEFAULT_URL      # required, most likely same as REDIS_URL
-SECRET_KEY          # required
-DEBUG               # default: false
-API_REPLAY_BASE     # base of the exponential backoff for retries (in seconds), default: 2
-API_REPLAY_RETRIES  # number of retries attempted if the endpoint fails, default: 10
-API_REPLAY_TIMEOUT  # timeout for each replayed request (in seconds), default: 30
-```
+| Variable | Default | Description |
+|---|---|---|
+| `REDIS_URL` | *required* | Redis used for stored data, e.g. `redis://localhost:6379/0` |
+| `RQ_DEFAULT_URL` | *required* | Redis used for the job queue; usually the same as `REDIS_URL` |
+| `SECRET_KEY` | *required* | Flask secret key |
+| `API_REPLAY_RETRIES` | `10` | Retries for a failed replay; `0` disables retrying |
+| `API_REPLAY_BASE` | `2` | Base of the exponential backoff: retry *n* waits `BASE ** n` seconds |
+| `API_REPLAY_TIMEOUT` | `30` | Timeout for each replayed request, in seconds |
+| `DEBUG` | `false` | Flask debug mode |
 
 ## Running
 
-Running the application (for development) requires the following processes:
+api-replay needs three processes: Redis, the web app that receives requests, and a worker that
+replays them.
 
 ```bash
 redis-server
-api-replay run
-rq worker --with-scheduler --url "$RQ_DEFAULT_URL"
+api-replay serve      # production server (waitress) on 127.0.0.1:8000
+api-replay worker     # replays queued requests and runs scheduled retries
 ```
 
-Create a source and point it at one or more destinations:
+`serve` only listens on localhost by default; use `--host 0.0.0.0` to accept requests from other
+machines, or put it behind a reverse proxy. `api-replay serve --help` lists all its options. To use another WSGI server,
+point it at `api_replay.wsgi:app`, e.g. `gunicorn api_replay.wsgi:app`. For local development,
+`api-replay --debug run` starts Flask's development server with auto-reload instead.
+
+## Usage
+
+Create a source, then add one or more destinations for it:
 
 ```bash
 api-replay add-source "My Service"
 api-replay add-destination -n sink -s my-service -u https://example.com/hook
 ```
 
-To remove them again (deleting a source also deletes its destinations and stored requests):
+Requests sent to `/request/my-service/` (`GET` or `POST`) are stored and answered with
+`201 Created`; an unknown source gets a `404`. Each stored request is then replayed to every
+destination of its source with the same method and body. Its original headers are sent as
+`X-Original-<Header>`, and `Content-Type` is passed through unchanged.
+
+A replay fails on a connection error, a timeout or a non-2xx response, and is retried up to
+`API_REPLAY_RETRIES` times, waiting 1, 2, 4, 8… seconds (with the default base of 2).
+
+To remove a destination (its id is printed when it is added) or a source (which also deletes
+its destinations and stored requests):
 
 ```bash
 api-replay delete-destination 1
 api-replay delete-source my-service
 ```
 
-Requests sent to `/request/my-service/` are stored and replayed to every destination. Failed
-replays (connection errors or non-2xx responses) are retried with exponential backoff using rq's
-built-in retry support; the worker must be started with `--with-scheduler` for delayed retries
-to run.
+Run `api-replay --help` for all commands.
 
 ## Data schema
 
@@ -71,18 +90,35 @@ Everything is stored in Redis as plain keys, so it can be inspected with `redis-
 Deleting a source also deletes its destinations, its stored requests and its slug. Saves and
 deletes run as Redis transactions (`WATCH`/`MULTI`/`EXEC`), so a request or destination that
 arrives while its source is being deleted is either deleted with it or rejected (a request to a
-deleted source gets a 404); nothing is left orphaned. Replay jobs are queued by rq under its own
-`rq:*` keys.
+deleted source gets a `404`); nothing is left orphaned. Replay jobs are queued by
+[rq](https://python-rq.org) under its own `rq:*` keys.
 
 ## Development
 
 ```bash
+git clone https://github.com/peterlada/api-replay.git
+cd api-replay
 uv sync
 uv run pytest
 uv run ruff check .
 uv run ruff format .
 ```
 
+The tests use an in-memory Redis ([fakeredis](https://github.com/cunla/fakeredis-py)), so they
+don't need a Redis server.
+
+### Releasing
+
+1. Update `version` in `pyproject.toml` and commit it to `master`.
+2. Tag the commit and push the tag: `git tag v1.0.0 && git push origin v1.0.0`.
+
+The release workflow then runs the tests, builds the package and publishes it to PyPI.
+
 ## Contributing
 
-Pull requests are very welcome. In your first pull request, please add your name to [AUTHORS.md](https://github.com/easypairings/api-replay/blob/master/AUTHORS.md).
+Pull requests are very welcome. In your first pull request, please add your name to
+[AUTHORS.md](https://github.com/peterlada/api-replay/blob/master/AUTHORS.md).
+
+## License
+
+MIT; see [LICENSE](https://github.com/peterlada/api-replay/blob/master/LICENSE).

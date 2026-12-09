@@ -1,7 +1,10 @@
+import sys
+
 import click
 from flask.cli import FlaskGroup
+from rq import SpawnWorker, Worker
 
-from api_replay.core import setup_app
+from api_replay.core import app, get_queue, setup_app
 from api_replay.exceptions import DuplicateSlugError
 from api_replay.models import Destination, Source
 
@@ -9,6 +12,28 @@ from api_replay.models import Destination, Source
 @click.group(cls=FlaskGroup, create_app=setup_app)
 def cli() -> None:
     """Management commands for API Replay."""
+
+
+@cli.command()
+@click.option("--host", default="127.0.0.1", show_default=True, help="Interface to listen on.")
+@click.option("--port", default=8000, show_default=True, help="Port to listen on.")
+@click.option("--threads", default=4, show_default=True, help="Number of worker threads.")
+def serve(host: str, port: int, threads: int) -> None:
+    """Runs the web app with a production server (waitress)."""
+    from waitress import serve as waitress_serve
+
+    waitress_serve(app, host=host, port=port, threads=threads)
+
+
+@cli.command()
+@click.option("--burst", is_flag=True, help="Exit once the queue is empty.")
+def worker(burst: bool) -> None:
+    """Runs a worker that replays queued requests and their scheduled retries."""
+    queue = get_queue()
+    # rq forks a process per job. On macOS a forked child that touches system frameworks (as
+    # requests does when it looks up proxy settings) is killed, so spawn a fresh one instead.
+    worker_class = SpawnWorker if sys.platform == "darwin" else Worker
+    worker_class([queue], connection=queue.connection).work(burst=burst, with_scheduler=True)
 
 
 @cli.command()
