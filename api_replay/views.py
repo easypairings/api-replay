@@ -1,3 +1,6 @@
+from string import punctuation
+from urllib.parse import quote
+
 from flask import abort, request
 
 from .core import app
@@ -16,6 +19,8 @@ def accept_request(source_slug: str) -> tuple[str, int]:
         body=request.get_data(),
         headers=dict(request.headers),
         method=request.method,
+        # Keep the query string exactly as sent, only escaping bytes a URL can't contain
+        query=quote(request.query_string, safe=punctuation),
         source_id=source.id,
     )
     try:

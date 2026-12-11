@@ -10,12 +10,16 @@ def enqueue_replay(request_id: int, destination_id: int) -> None:
     """Queues a replay, retrying failures with exponential backoff.
 
     Retry delays are ``API_REPLAY_BASE ** n`` seconds for n in ``0..API_REPLAY_RETRIES - 1``.
-    Delayed retries need a worker started with ``rq worker --with-scheduler``.
+    Delayed retries need a worker that runs the scheduler, as ``api-replay worker`` does.
     """
     retries = app.config["API_REPLAY_RETRIES"]
     base = app.config["API_REPLAY_BASE"]
     retry = Retry(max=retries, interval=[base**n for n in range(retries)]) if retries else None
-    get_queue().enqueue(replay_request, request_id, destination_id, retry=retry)
+    # Don't keep the records of failed jobs for longer than the requests themselves
+    failure_ttl = app.config["API_REPLAY_REQUEST_TTL"] or None
+    get_queue().enqueue(
+        replay_request, request_id, destination_id, retry=retry, failure_ttl=failure_ttl
+    )
 
 
 def replay_request(request_id: int, destination_id: int) -> None:
@@ -27,12 +31,13 @@ def replay_request(request_id: int, destination_id: int) -> None:
     request = Request.get(request_id)
     destination = Destination.get(destination_id)
     if request is None or destination is None:
-        return  # deleted since the job was queued; nothing to replay
+        return  # deleted or expired since the job was queued; nothing to replay
     headers = {f"X-Original-{k}": v for k, v in request.headers.items()}
     headers["Content-Type"] = request.headers.get("Content-Type", "")
     response = requests.request(
         method=request.method,
         url=destination.url,
+        params=request.query,  # added to any query string the URL already has
         data=request.body,
         headers=headers,
         timeout=app.config["API_REPLAY_TIMEOUT"],

@@ -6,7 +6,8 @@ from rq import SpawnWorker, Worker
 
 from api_replay.core import app, get_queue, setup_app
 from api_replay.exceptions import DuplicateSlugError
-from api_replay.models import Destination, Source
+from api_replay.jobs import enqueue_replay
+from api_replay.models import Destination, Request, Source
 
 
 @click.group(cls=FlaskGroup, create_app=setup_app)
@@ -67,6 +68,29 @@ def add_destination(name: str, source_slug: str, url: str) -> None:
         f"Created destination {destination.name} (id: {destination.id}) pointing to "
         f"{destination.url} for source {source.name}"
     )
+
+
+@cli.command()
+@click.argument("request_id", type=int)
+@click.option("-d", "--destination", "destination_id", type=int, help="Only this destination.")
+def replay(request_id: int, destination_id: int | None) -> None:
+    """Replays a stored request again, to all of its source's destinations"""
+    request = Request.get(request_id)
+    source = Source.get(request.source_id) if request else None
+    if not source:
+        raise click.ClickException(f"No stored request found with id {request_id}")
+    destinations = source.destinations
+    if destination_id is not None:
+        destinations = [d for d in destinations if d.id == destination_id]
+        if not destinations:
+            raise click.ClickException(
+                f"Source {source.name} has no destination with id {destination_id}"
+            )
+    if not destinations:
+        raise click.ClickException(f"Source {source.name} has no destinations")
+    for destination in destinations:
+        enqueue_replay(request_id, destination.id)
+        click.echo(f"Queued request {request_id} for {destination.name} ({destination.url})")
 
 
 @cli.command()

@@ -13,6 +13,9 @@ Deleting a source also deletes its destinations and stored requests.
 Writes run as WATCH/MULTI/EXEC transactions so that concurrent saves and deletes can't leave
 orphaned data: saving a destination or request fails with ``NotFoundError`` once its source is
 gone, and deleting a source retries if a destination or request is added while it runs.
+
+With ``API_REPLAY_REQUEST_TTL`` set, new request hashes expire on their own. Redis can't remove
+their ids from the source's list at the same time, so saving a request prunes the oldest ones.
 """
 
 from __future__ import annotations
@@ -25,10 +28,11 @@ from typing import Any, ClassVar, Self
 from redis.client import Pipeline
 from slugify import slugify
 
-from .core import get_redis
+from .core import app, get_redis
 from .exceptions import DuplicateSlugError, NotFoundError
 
 PREFIX = "api_replay"
+PRUNE_BATCH = 10  # expired ids removed per saved request; more than one, so it catches up
 
 type RedisHash = dict[bytes, bytes]
 
@@ -247,7 +251,22 @@ class Request(_Model):
     headers: dict[str, str]
     method: str
     source_id: int
+    query: str = ""  # raw query string, without the leading "?"
     status: str = "Received"
+
+    def save(self) -> None:
+        new = self.id is None
+        super().save()
+        if new and app.config["API_REPLAY_REQUEST_TTL"] > 0:
+            self._prune_expired()
+
+    def _prune_expired(self) -> None:
+        r = get_redis()
+        ids_key = _key(Source.kind, self.source_id, "requests")
+        for id in r.lrange(ids_key, 0, PRUNE_BATCH - 1):
+            if r.exists(self.key(int(id))):
+                break  # oldest first, so the rest haven't expired either
+            r.lrem(ids_key, 1, id)
 
     @classmethod
     def _load(cls, data: RedisHash) -> dict[str, Any]:
@@ -256,6 +275,7 @@ class Request(_Model):
             "headers": json.loads(data[b"headers"]),
             "method": data[b"method"].decode(),
             "source_id": int(data[b"source_id"]),
+            "query": data.get(b"query", b"").decode(),  # not stored before 1.0.1
             "status": data[b"status"].decode(),
         }
 
@@ -265,6 +285,7 @@ class Request(_Model):
             "headers": json.dumps(self.headers),
             "method": self.method,
             "source_id": self.source_id,
+            "query": self.query,
             "status": self.status,
         }
 
@@ -273,6 +294,9 @@ class Request(_Model):
 
     def _on_create(self, pipe: Pipeline) -> None:
         pipe.rpush(_key(Source.kind, self.source_id, "requests"), self.id)
+        ttl = app.config["API_REPLAY_REQUEST_TTL"]
+        if ttl > 0:
+            pipe.expire(self.key(self.id), ttl)
 
     def _on_delete(self, pipe: Pipeline) -> None:
         pipe.lrem(_key(Source.kind, self.source_id, "requests"), 0, self.id)

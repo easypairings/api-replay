@@ -233,3 +233,93 @@ def test_replay_failure_schedules_retry(client, source, monkeypatch):
 
 def test_bad_response_error_str():
     assert str(BadResponseError(500, "oops")) == "Status: 500\noops"
+
+
+def test_query_string_is_replayed(client, source, monkeypatch):
+    from api_replay.models import Destination
+
+    Destination(name="keyed", source_id=source.id, url="http://example.invalid/b?key=1").save()
+    urls = []
+
+    def fake_request(**kwargs):
+        urls.append(requests.Request(kwargs["method"], kwargs["url"], params=kwargs["params"]))
+        return FakeResponse(200)
+
+    monkeypatch.setattr(requests, "request", fake_request)
+    client.get("/request/my-service/?event=paid&tag=a%20b&tag=c%26d&empty=")
+    _run_worker()
+
+    query = "event=paid&tag=a%20b&tag=c%26d&empty="
+    assert {u.prepare().url for u in urls} == {
+        f"http://example.invalid/hook?{query}",
+        f"http://example.invalid/b?key=1&{query}",
+    }
+
+
+def test_request_stored_by_1_0_0_has_no_query(client, source):
+    from api_replay.models import Request
+
+    client.post("/request/my-service/", data=b"old")
+    (req,) = source.requests
+    core.get_redis().hdel(Request.key(req.id), "query")
+    assert Request.get(req.id).query == ""
+
+
+def test_requests_do_not_expire_by_default(client, source):
+    from api_replay.models import Request
+
+    client.post("/request/my-service/")
+    (req,) = source.requests
+    assert core.get_redis().ttl(Request.key(req.id)) == -1
+
+
+def test_expired_requests_are_pruned(app, client, source):
+    from api_replay.models import Request
+
+    app.config["API_REPLAY_REQUEST_TTL"] = 60
+    for _ in range(3):
+        client.post("/request/my-service/")
+    r = core.get_redis()
+    first, second, third = source.requests
+    assert 0 < r.ttl(Request.key(first.id)) <= 60
+    r.delete(Request.key(first.id), Request.key(second.id))  # as if they had expired
+
+    client.post("/request/my-service/")
+    ids = [int(id) for id in r.lrange(source._requests_key(), 0, -1)]
+    assert ids == [third.id, third.id + 1]
+
+
+@pytest.fixture
+def run_cli(app):
+    from api_replay.manage import cli
+
+    return lambda *args: app.test_cli_runner().invoke(cli, args)
+
+
+def test_replay_command(client, source, run_cli):
+    from api_replay.models import Destination
+
+    other = Destination(name="other", source_id=source.id, url="http://example.invalid/other")
+    other.save()
+    client.post("/request/my-service/", data=b"payload")
+    (req,) = source.requests
+    queue = core.get_queue()
+    core.get_redis().delete(queue.key)
+
+    assert run_cli("replay", str(req.id)).exit_code == 0
+    assert {job.args for job in queue.jobs} == {(req.id, d.id) for d in source.destinations}
+
+    core.get_redis().delete(queue.key)
+    assert run_cli("replay", str(req.id), "-d", str(other.id)).exit_code == 0
+    assert [job.args for job in queue.jobs] == [(req.id, other.id)]
+
+
+def test_replay_command_errors(client, source, run_cli):
+    client.post("/request/my-service/")
+    (req,) = source.requests
+    missing = run_cli("replay", "999")
+    assert missing.exit_code == 1
+    assert "No stored request found with id 999" in missing.output
+    wrong = run_cli("replay", str(req.id), "-d", "999")
+    assert wrong.exit_code == 1
+    assert "has no destination with id 999" in wrong.output
