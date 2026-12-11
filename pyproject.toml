@@ -1,6 +1,6 @@
 [project]
 name = "api-replay"
-version = "1.0.1"
+version = "1.1.0"
 description = "An HTTP replay, proxy and routing service with queuing, built on Flask and Redis"
 readme = "README.md"
 license = "MIT"

@@ -10,6 +10,14 @@ from api_replay.jobs import enqueue_replay
 from api_replay.models import Destination, Request, Source
 
 
+def _echo_table(header: tuple[str, ...], rows: list[tuple[object, ...]]) -> None:
+    table = [header, *(tuple(map(str, row)) for row in rows)]
+    widths = [max(map(len, column)) for column in zip(*table, strict=True)]
+    for row in table:
+        cells = (cell.ljust(width) for cell, width in zip(row, widths, strict=True))
+        click.echo("  ".join(cells).rstrip())
+
+
 @click.group(cls=FlaskGroup, create_app=setup_app)
 def cli() -> None:
     """Management commands for API Replay."""
@@ -68,6 +76,36 @@ def add_destination(name: str, source_slug: str, url: str) -> None:
         f"Created destination {destination.name} (id: {destination.id}) pointing to "
         f"{destination.url} for source {source.name}"
     )
+
+
+@cli.command()
+def list_sources() -> None:
+    """Lists all sources"""
+    sources = Source.all()
+    if not sources:
+        click.echo("No sources found")
+        return
+    _echo_table(
+        ("ID", "SLUG", "NAME", "DESTINATIONS"),
+        [(s.id, s.slug, s.name, len(s.destinations)) for s in sources],
+    )
+
+
+@cli.command()
+@click.option("-s", "--source", "source_slug", help="Only this source's destinations.")
+def list_destinations(source_slug: str | None) -> None:
+    """Lists destinations, for all sources or just one"""
+    if source_slug is None:
+        sources = Source.all()
+    elif source := Source.get_by_slug(source_slug):
+        sources = [source]
+    else:
+        raise click.ClickException(f"No source found for slug {source_slug}")
+    rows = [(d.id, s.slug, d.name, d.url) for s in sources for d in s.destinations]
+    if not rows:
+        click.echo("No destinations found")
+        return
+    _echo_table(("ID", "SOURCE", "NAME", "URL"), rows)
 
 
 @cli.command()

@@ -82,7 +82,15 @@ By default stored requests are kept until their source is deleted, so Redis keep
 received from then on. Keep it longer than the retries take: a request that expires before a
 retry is not replayed.
 
-To remove a destination (its id is printed when it is added) or a source (which also deletes
+To see what is set up, including the destination ids that other commands take:
+
+```bash
+api-replay list-sources
+api-replay list-destinations
+api-replay list-destinations -s my-service
+```
+
+To remove a destination or a source (which also deletes
 its destinations and stored requests):
 
 ```bash
@@ -130,7 +138,7 @@ don't need a Redis server.
 ### Releasing
 
 1. Update `version` in `pyproject.toml` and commit it to `master`.
-2. Tag the commit and push the tag: `git tag v1.0.1 && git push origin v1.0.1`.
+2. Tag the commit and push the tag: `git tag v1.1.0 && git push origin v1.1.0`.
 
 The release workflow then runs the tests, builds the package and publishes it to PyPI.
 

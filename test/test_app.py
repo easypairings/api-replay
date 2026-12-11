@@ -323,3 +323,39 @@ def test_replay_command_errors(client, source, run_cli):
     wrong = run_cli("replay", str(req.id), "-d", "999")
     assert wrong.exit_code == 1
     assert "has no destination with id 999" in wrong.output
+
+
+def test_list_commands_when_empty(run_cli):
+    assert run_cli("list-sources").output == "No sources found\n"
+    assert run_cli("list-destinations").output == "No destinations found\n"
+
+
+def test_list_commands(source, run_cli):
+    from api_replay.models import Destination, Source
+
+    with pytest.raises(DuplicateSlugError):
+        Source(name="My Service").save()  # leaves a gap in the ids
+    gone = Source(name="Gone")
+    gone.save()
+    gone.delete()
+    other = Source(name="B")
+    other.save()
+    Destination(name="x", source_id=other.id, url="http://x").save()
+
+    assert run_cli("list-sources").output.splitlines() == [
+        "ID  SLUG        NAME        DESTINATIONS",
+        "1   my-service  My Service  1",
+        "4   b           B           1",
+    ]
+    assert run_cli("list-destinations").output.splitlines() == [
+        "ID  SOURCE      NAME  URL",
+        "1   my-service  sink  http://example.invalid/hook",
+        "2   b           x     http://x",
+    ]
+    assert run_cli("list-destinations", "-s", "b").output.splitlines() == [
+        "ID  SOURCE  NAME  URL",
+        "2   b       x     http://x",
+    ]
+    unknown = run_cli("list-destinations", "-s", "nope")
+    assert unknown.exit_code == 1
+    assert "No source found for slug nope" in unknown.output

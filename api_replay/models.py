@@ -21,6 +21,7 @@ their ids from the source's list at the same time, so saving a request prunes th
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, ClassVar, Self
@@ -64,7 +65,13 @@ class _Model:
         )
 
     @classmethod
-    def get_many(cls, ids: list[bytes]) -> list[Self]:
+    def all(cls) -> list[Self]:
+        """Every object of this kind, oldest first. Looks up each id ever assigned."""
+        last_id = int(get_redis().get(_key(cls.kind, "next_id")) or 0)
+        return cls.get_many(range(1, last_id + 1))
+
+    @classmethod
+    def get_many(cls, ids: Iterable[int | bytes]) -> list[Self]:
         return [obj for id in sorted(ids, key=int) if (obj := cls.get(int(id)))]
 
     def save(self) -> None:
