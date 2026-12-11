@@ -75,7 +75,14 @@ api-replay replay 42
 api-replay replay 42 -d 1
 ```
 
-The worker logs each job as `replay_request(<request id>, <destination id>)`.
+To find a request's id, list the latest stored requests, newest first:
+
+```bash
+api-replay list-requests
+api-replay list-requests -s my-service -n 50
+```
+
+The worker also logs each job as `replay_request(<request id>, <destination id>)`.
 
 By default stored requests are kept until their source is deleted, so Redis keeps growing. Set
 `API_REPLAY_REQUEST_TTL` to expire them instead, e.g. `604800` for a week. It applies to requests
@@ -138,7 +145,7 @@ don't need a Redis server.
 ### Releasing
 
 1. Update `version` in `pyproject.toml` and commit it to `master`.
-2. Tag the commit and push the tag: `git tag v1.1.0 && git push origin v1.1.0`.
+2. Tag the commit and push the tag: `git tag v1.2.0 && git push origin v1.2.0`.
 
 The release workflow then runs the tests, builds the package and publishes it to PyPI.
 

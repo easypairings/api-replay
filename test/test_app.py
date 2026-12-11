@@ -328,6 +328,7 @@ def test_replay_command_errors(client, source, run_cli):
 def test_list_commands_when_empty(run_cli):
     assert run_cli("list-sources").output == "No sources found\n"
     assert run_cli("list-destinations").output == "No destinations found\n"
+    assert run_cli("list-requests").output == "No requests found\n"
 
 
 def test_list_commands(source, run_cli):
@@ -359,3 +360,30 @@ def test_list_commands(source, run_cli):
     unknown = run_cli("list-destinations", "-s", "nope")
     assert unknown.exit_code == 1
     assert "No source found for slug nope" in unknown.output
+
+
+def test_list_requests(client, source, run_cli):
+    from api_replay.models import Source
+
+    Source(name="B").save()
+    client.post("/request/my-service/", data=b"hello")  # 1
+    client.get("/request/b/")  # 2
+    client.post("/request/my-service/", data=b"hi")  # 3
+
+    def listed(*args):
+        header, *rows = run_cli("list-requests", *args).output.splitlines()
+        assert header.split() == ["ID", "SOURCE", "RECEIVED", "METHOD", "BYTES"]
+        # the received time is two words: date and time
+        return [(int(r[0]), r[1], r[4], int(r[5])) for r in map(str.split, rows)]
+
+    first, second, third = (
+        (1, "my-service", "POST", 5),
+        (2, "b", "GET", 0),
+        (3, "my-service", "POST", 2),
+    )
+    assert listed() == [third, second, first]
+    assert listed("-n", "2") == [third, second]
+    assert listed("-s", "my-service") == [third, first]
+    assert listed("-s", "my-service", "-n", "1") == [third]
+    assert run_cli("list-requests", "-s", "nope").exit_code == 1
+    assert run_cli("list-requests", "-n", "0").exit_code == 2

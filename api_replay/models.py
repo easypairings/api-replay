@@ -183,6 +183,10 @@ class Source(_Model):
         ids = get_redis().lrange(self._requests_key(), 0, -1)
         return Request.get_many(ids)
 
+    def latest_requests(self, limit: int) -> list[Request]:
+        """The last ``limit`` requests, oldest first, without loading the rest."""
+        return Request.get_many(get_redis().lrange(self._requests_key(), -limit, -1))
+
     def _destinations_key(self) -> str:
         return _key(self.kind, self.id, "destinations")
 

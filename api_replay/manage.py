@@ -18,6 +18,15 @@ def _echo_table(header: tuple[str, ...], rows: list[tuple[object, ...]]) -> None
         click.echo("  ".join(cells).rstrip())
 
 
+def _select_sources(slug: str | None) -> list[Source]:
+    """The source with the given slug, or all sources without one."""
+    if slug is None:
+        return Source.all()
+    if source := Source.get_by_slug(slug):
+        return [source]
+    raise click.ClickException(f"No source found for slug {slug}")
+
+
 @click.group(cls=FlaskGroup, create_app=setup_app)
 def cli() -> None:
     """Management commands for API Replay."""
@@ -95,17 +104,39 @@ def list_sources() -> None:
 @click.option("-s", "--source", "source_slug", help="Only this source's destinations.")
 def list_destinations(source_slug: str | None) -> None:
     """Lists destinations, for all sources or just one"""
-    if source_slug is None:
-        sources = Source.all()
-    elif source := Source.get_by_slug(source_slug):
-        sources = [source]
-    else:
-        raise click.ClickException(f"No source found for slug {source_slug}")
+    sources = _select_sources(source_slug)
     rows = [(d.id, s.slug, d.name, d.url) for s in sources for d in s.destinations]
     if not rows:
         click.echo("No destinations found")
         return
     _echo_table(("ID", "SOURCE", "NAME", "URL"), rows)
+
+
+@cli.command()
+@click.option("-s", "--source", "source_slug", help="Only this source's requests.")
+@click.option(
+    "-n",
+    "--limit",
+    type=click.IntRange(min=1),
+    default=20,
+    show_default=True,
+    help="How many requests to show.",
+)
+def list_requests(source_slug: str | None, limit: int) -> None:
+    """Lists the latest stored requests, newest first"""
+    sources = _select_sources(source_slug)
+    found = [(r, s) for s in sources for r in s.latest_requests(limit)]
+    if not found:
+        click.echo("No requests found")
+        return
+    found.sort(key=lambda pair: pair[0].id, reverse=True)
+    _echo_table(
+        ("ID", "SOURCE", "RECEIVED", "METHOD", "BYTES"),
+        [
+            (r.id, s.slug, f"{r.created:%Y-%m-%d %H:%M:%S}", r.method, len(r.body))
+            for r, s in found[:limit]
+        ],
+    )
 
 
 @cli.command()
